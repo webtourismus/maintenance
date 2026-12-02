@@ -1,5 +1,12 @@
 # CHANGES
 
+##### 2026-12-02 1.3.24
+
+- BUGFIX: "robo prod:composer-auth" failed on servers with an older curl that
+  cannot read its config from stdin, or that print PHP deprecations to stdout.
+  The token check now uses a private temporary file and composer runs with
+  PHP notices turned off.
+
 ##### 2026-12-02 1.3.23
 
 - NEW: "robo prod:composer-auth [--force]" gives composer on the prod server

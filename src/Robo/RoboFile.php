@@ -265,15 +265,22 @@ class RoboFile extends Tasks
     $remote = <<<'SH'
 cd ~/public_html || exit 1
 IFS= read -r new
-cur=$(./composer.phar config -g github-oauth.github.com 2>/dev/null || true)
+# Some prod accounts print PHP deprecations to stdout, keep them out of $cur.
+composer="php -d error_reporting=0 -d display_errors=0 ./composer.phar"
+cur=$($composer config -g github-oauth.github.com 2>/dev/null | tail -n 1 || true)
 if [ -n "$cur" ] && [ "$FORCE" != 1 ]; then
   state=present
 else
-  ./composer.phar config -g github-oauth.github.com "$new" >/dev/null 2>&1 || exit 1
+  $composer config -g github-oauth.github.com "$new" >/dev/null 2>&1 || exit 1
   cur=$new
   state=set
 fi
-code=$(printf 'header = "Authorization: Bearer %s"\n' "$cur" | curl -s -K - -o /dev/null -w '%{http_code}' https://api.github.com/repos/webtourismus/fa6)
+# Header via a private temp file: keeps the token out of the process list,
+# and older curl versions cannot read "-K -" from stdin.
+cfg=$(umask 077; mktemp) || exit 1
+printf 'header = "Authorization: Bearer %s"\n' "$cur" > "$cfg"
+code=$(curl -s -K "$cfg" -o /dev/null -w '%{http_code}' https://api.github.com/repos/webtourismus/fa6)
+rm -f "$cfg"
 echo "$state $code"
 SH;
     $command = sprintf(
