@@ -235,6 +235,75 @@ class RoboFile extends Tasks
   }
 
   /**
+   * Gives composer on the prod server read access to private webtourismus
+   * packages (Font Awesome Pro in webtourismus/fa6).
+   *
+   * The token FA6_GITHUB_TOKEN comes from the .env of the dev server. It is
+   * sent via stdin, so it never shows up in a command line, and is stored in
+   * the global composer config of the prod account, not in the project.
+   */
+  public function prodComposerAuth(ConsoleIO $io, array $opts = ['force' => FALSE]) {
+    $this->ensureDevDir();
+    if (!$this->hasProdEnv()) {
+      throw new AbortTasksException('No prod environment configured for this project.');
+    }
+    $this->ensureProdComposerAuth($io, $_ENV['PROD_SSH_HOST'], $_ENV['PROD_SSH_USER'], (bool) $opts['force']);
+  }
+
+  /**
+   * Sets the composer GitHub token on the prod server, unless one exists.
+   *
+   * @see self::prodComposerAuth()
+   */
+  protected function ensureProdComposerAuth(ConsoleIO $io, string $sshHost, string $sshUser, bool $force = FALSE): void {
+    $token = (string) ($_ENV['FA6_GITHUB_TOKEN'] ?? getenv('FA6_GITHUB_TOKEN') ?: '');
+    if ($token === '') {
+      throw new AbortTasksException('FA6_GITHUB_TOKEN is missing in the .env of the dev server.');
+    }
+    // Reads the new token from stdin, keeps an existing one unless forced,
+    // then checks that the stored token can read the fa6 repo.
+    $remote = <<<'SH'
+cd ~/public_html || exit 1
+IFS= read -r new
+cur=$(./composer.phar config -g github-oauth.github.com 2>/dev/null || true)
+if [ -n "$cur" ] && [ "$FORCE" != 1 ]; then
+  state=present
+else
+  ./composer.phar config -g github-oauth.github.com "$new" >/dev/null 2>&1 || exit 1
+  cur=$new
+  state=set
+fi
+code=$(printf 'header = "Authorization: Bearer %s"\n' "$cur" | curl -s -K - -o /dev/null -w '%{http_code}' https://api.github.com/repos/webtourismus/fa6)
+echo "$state $code"
+SH;
+    $command = sprintf(
+      'ssh -p 222 -o BatchMode=yes %s %s',
+      escapeshellarg("{$sshUser}@{$sshHost}"),
+      escapeshellarg('FORCE=' . ($force ? '1' : '0') . ' sh -c ' . escapeshellarg($remote)),
+    );
+    $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+      throw new AbortTasksException("Could not connect to {$sshUser}@{$sshHost}.");
+    }
+    fwrite($pipes[0], $token . "\n");
+    fclose($pipes[0]);
+    $output = trim((string) stream_get_contents($pipes[1]));
+    $error = trim((string) stream_get_contents($pipes[2]));
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $exitCode = proc_close($process);
+    if ($exitCode !== 0 || preg_match('/^(present|set) (\d{3})$/m', $output, $match) !== 1) {
+      throw new AbortTasksException("Could not set the composer GitHub token on {$sshUser}@{$sshHost}. {$error}");
+    }
+    if ($match[2] !== '200') {
+      throw new AbortTasksException("The composer GitHub token on {$sshUser}@{$sshHost} cannot read webtourismus/fa6 (HTTP {$match[2]}). Run \"robo prod:composer-auth --force\" to replace it.");
+    }
+    $io->say($match[1] === 'set'
+      ? "Composer GitHub token set on {$sshUser}@{$sshHost}."
+      : "Composer GitHub token already present on {$sshUser}@{$sshHost}.");
+  }
+
+  /**
    * Creates files required for an automated Drupal installation process
    */
   public function kickoffInitDev(ConsoleIO $io) {
@@ -484,6 +553,7 @@ class RoboFile extends Tasks
     $this->_exec('./vendor/bin/drush @prod site:ssh "grep -q ":./vendor/bin" ~/.bashrc || echo -e \"\nexport PATH=\$PATH:./vendor/bin\n\" >> ~/.bashrc"');
     $this->_exec('./vendor/bin/drush @prod site:ssh "git clone git@github.com:webtourismus/' . $_ENV['PROJECT_NAME'] .'.git ."');
     $this->_exec('./vendor/bin/drush @prod site:ssh "git branch --set-upstream-to=origin/master"');
+    $this->ensureProdComposerAuth($io, $sshHost, $sshUser);
     $this->_exec('./vendor/bin/drush @prod site:ssh "./composer.phar install --no-dev --prefer-dist"');
     $this->_exec('./vendor/bin/drush core:rsync ./ @prod:. --exclude-paths=.git:.vscode:.idea:vendor:web/core:web/modules/contrib:web/themes/contrib:web/libraries');
     $this->_exec('./vendor/bin/drush @prod site:ssh "chmod o+rx ."');
@@ -622,6 +692,7 @@ class RoboFile extends Tasks
     if ($this->hasProdEnv()) {
       $doForwardSync = $io->ask('Do you want do pull the updates into the prod environment? (y/n)', 'y');
       if (strtolower($doForwardSync) == 'y') {
+        $this->ensureProdComposerAuth($io, $_ENV['PROD_SSH_HOST'], $_ENV['PROD_SSH_USER']);
         $this->_exec('./vendor/bin/drush @prod site:ssh ./vendor/bin/robo pull');
         // The pull above still ran prod's previous RoboFile, which might not
         // know the migration yet.

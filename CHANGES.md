@@ -1,5 +1,15 @@
 # CHANGES
 
+##### 2026-12-02 1.3.23
+
+- NEW: "robo prod:composer-auth [--force]" gives composer on the prod server
+  read access to private webtourismus packages (webtourismus/fa6). The token
+  comes from FA6_GITHUB_TOKEN in the .env of the dev server, is sent via
+  stdin and stored in the global composer config of the prod account. An
+  existing token is kept unless "--force" is given. Afterwards the command
+  checks that the token can read the fa6 repo.
+- "robo update" and "robo golive" run this step before composer runs on prod.
+
 ##### 2026-11-24 1.3.22
 
 - BUGFIX: The imprint, privacy and accessibility pages use Pathauto ("Generate
