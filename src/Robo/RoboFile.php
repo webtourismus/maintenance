@@ -251,6 +251,24 @@ class RoboFile extends Tasks
   }
 
   /**
+   * Ensures the ImageMagick binaries with WebP support exist on the prod server.
+   *
+   * The image toolkit is ImageMagick (see maintenance_post_update_imagemagick_toolkit()).
+   * Without the binaries, prod could not create any image derivative.
+   */
+  protected function ensureProdImagemagick(string $sshHost, string $sshUser): void {
+    $command = sprintf(
+      'ssh -p 222 -o BatchMode=yes %s %s 2>&1',
+      escapeshellarg("{$sshUser}@{$sshHost}"),
+      escapeshellarg('test -x /usr/bin/convert && /usr/bin/convert -list format | grep -q "WEBP.*rw" && echo imagemagick-ok'),
+    );
+    exec($command, $output);
+    if (!in_array('imagemagick-ok', $output, TRUE)) {
+      throw new AbortTasksException("ImageMagick with WebP support is missing on {$sshUser}@{$sshHost} (/usr/bin/convert). Enable the ImageMagick tools for this account first. " . implode(' ', array_slice($output, -2)));
+    }
+  }
+
+  /**
    * Sets the composer GitHub token on the prod server, unless one exists.
    *
    * @see self::prodComposerAuth()
@@ -561,6 +579,7 @@ SH;
     $this->_exec('./vendor/bin/drush @prod site:ssh "git clone git@github.com:webtourismus/' . $_ENV['PROJECT_NAME'] .'.git ."');
     $this->_exec('./vendor/bin/drush @prod site:ssh "git branch --set-upstream-to=origin/master"');
     $this->ensureProdComposerAuth($io, $sshHost, $sshUser);
+    $this->ensureProdImagemagick($sshHost, $sshUser);
     $this->_exec('./vendor/bin/drush @prod site:ssh "./composer.phar install --no-dev --prefer-dist"');
     $this->_exec('./vendor/bin/drush core:rsync ./ @prod:. --exclude-paths=.git:.vscode:.idea:vendor:web/core:web/modules/contrib:web/themes/contrib:web/libraries');
     $this->_exec('./vendor/bin/drush @prod site:ssh "chmod o+rx ."');
@@ -608,6 +627,7 @@ SH;
     }
 
     if ($this->hasProdEnv()) {
+      $this->ensureProdImagemagick($_ENV['PROD_SSH_HOST'], $_ENV['PROD_SSH_USER']);
       $doBackSync = $io->ask('Prod environment detected. Do you want do push & pull from prod first? (y/n)', 'y');
       if (strtolower($doBackSync) == 'y') {
         $this->_exec('./vendor/bin/drush @prod site:ssh ./vendor/bin/robo push');

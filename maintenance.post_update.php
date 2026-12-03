@@ -161,3 +161,44 @@ function maintenance_post_update_legal_pages_pathauto(): string {
 
   return $messages ? 'Pathauto for legal pages: ' . implode('; ', $messages) . '.' : 'No legal pages found.';
 }
+
+/**
+ * Switches the image toolkit from GD to ImageMagick.
+ *
+ * GD saves WebP always with quality 80 and halves the color resolution, which
+ * blurs colored text in images. ImageMagick uses the quality setting for all
+ * formats, "webp:use-sharp-yuv" keeps colored edges clean and "-strip" removes
+ * EXIF data like GPS positions (GD drops them anyway). All image derivatives
+ * are flushed and regenerated on the next request.
+ *
+ * The module drupal/imagemagick comes with webtourismus/drupal-metapackage
+ * 1.7.11. "robo update" checks that the ImageMagick binaries exist on prod.
+ */
+function maintenance_post_update_imagemagick_toolkit(): string {
+  if (!\Drupal::service('extension.list.module')->exists('imagemagick')) {
+    throw new \RuntimeException('Module imagemagick is missing. Update webtourismus/drupal-metapackage to 1.7.11 or newer, then run the updates again.');
+  }
+  if (!\Drupal::moduleHandler()->moduleExists('imagemagick')) {
+    \Drupal::service('module_installer')->install(['imagemagick']);
+  }
+
+  $configFactory = \Drupal::configFactory();
+  $configFactory->getEditable('imagemagick.settings')
+    ->set('quality', 85)
+    ->set('binaries', 'imagemagick')
+    ->set('imagemagick_version', 'v6')
+    ->set('path_to_binaries', '/usr/bin/')
+    ->set('prepend', '-define webp:use-sharp-yuv=true -strip')
+    ->set('advanced.colorspace', 'sRGB')
+    ->save();
+  // GD stays the fallback toolkit, use the same quality.
+  $configFactory->getEditable('system.image.gd')->set('jpeg_quality', 85)->save();
+  $configFactory->getEditable('system.image')->set('toolkit', 'imagemagick')->save();
+
+  $styles = \Drupal::entityTypeManager()->getStorage('image_style')->loadMultiple();
+  foreach ($styles as $style) {
+    $style->flush();
+  }
+
+  return 'Image toolkit switched to ImageMagick (quality 85), ' . count($styles) . ' image styles flushed.';
+}

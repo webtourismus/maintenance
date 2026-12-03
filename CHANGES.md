@@ -1,5 +1,16 @@
 # CHANGES
 
+##### 2026-12-03 1.3.25
+
+- NEW: Post update switches the image toolkit from GD to ImageMagick
+  (drupal/imagemagick from webtourismus/drupal-metapackage 1.7.11). GD saves
+  WebP always with quality 80 and blurs colored text. Settings: quality 85,
+  binaries in /usr/bin/, "-define webp:use-sharp-yuv=true -strip" (clean
+  colored edges, no EXIF/GPS data in derivatives), colorspace sRGB. GD
+  fallback quality is 85 too. All image styles are flushed.
+- "robo update" and "robo golive" abort if /usr/bin/convert with WebP support
+  is missing on the prod server.
+
 ##### 2026-12-02 1.3.24
 
 - BUGFIX: "robo prod:composer-auth" failed on servers with an older curl that
