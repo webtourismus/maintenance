@@ -139,10 +139,13 @@ class RoboFile extends Tasks
         '/^assert_options\(ASSERT_ACTIVE, \$_ENV\[\'ENV\'\] === \'dev\'\);$/m',
         // Default to "dev" in DDEV, to "prod" everywhere else.
         '/^\$_ENV\[\'ENV\'\] = \$_ENV\[\'ENV\'\] \?\? \'prod\';$/m',
+        // Permission hardening on prod only.
+        '/^ \* Disable permission hardening to avoid deployment problems\n \*\/\n\$settings\[\'skip_permissions_hardening\'\] = TRUE;$/m',
       ],
       [
         "if ((int) ini_get('zend.assertions') !== -1) {\n  ini_set('zend.assertions', \$_ENV['ENV'] === 'dev' ? '1' : '0');\n}",
         "\$_ENV['ENV'] = \$_ENV['ENV'] ?? (getenv('IS_DDEV_PROJECT') === 'true' ? 'dev' : 'prod');",
+        " * Disable permission hardening outside of prod.\n *\n * On prod Drupal makes the site directory and settings.php read-only, the\n * \"robo pull\" deployment makes them writable while it runs. Uploads to the\n * \"files\" directory are not affected.\n */\n\$settings['skip_permissions_hardening'] = (\$_ENV['ENV'] !== 'prod');",
       ],
       $settings,
     );
@@ -221,6 +224,37 @@ class RoboFile extends Tasks
     $this->ensureProjectDir();
     $this->migrateSettings($io);
     $this->ensureDevEnv($io);
+  }
+
+  /**
+   * Makes the site directory writable for "git pull" and composer.
+   *
+   * With permission hardening (prod) Drupal makes web/sites/default read-only
+   * whenever it checks its requirements, e.g. on the status report. Git and
+   * the composer scaffold (default.settings.php) need to write into it.
+   */
+  protected function unlockSiteDir(): void {
+    $dir = './web/sites/default';
+    if (is_dir($dir)) {
+      chmod($dir, (fileperms($dir) & 0777) | 0700);
+    }
+  }
+
+  /**
+   * Restores Drupal's permission hardening after a deployment on prod.
+   *
+   * Same permissions as Drupal sets: no write access to web/sites/default and
+   * settings.php. The "files" directory keeps its own permissions.
+   */
+  protected function hardenSiteDir(): void {
+    if (($_ENV['ENV'] ?? '') !== 'prod') {
+      return;
+    }
+    foreach (['./web/sites/default', './web/sites/default/settings.php'] as $path) {
+      if (file_exists($path)) {
+        chmod($path, fileperms($path) & 0555);
+      }
+    }
   }
 
   /**
@@ -475,6 +509,7 @@ SH;
     }
     $this->stopOnFail(TRUE);
     $this->settingsMigrate($io);
+    $this->unlockSiteDir();
     $this->_exec("./vendor/bin/drush state:set system.maintenance_mode 1");
     $this->_exec("git pull origin master");
     $this->_exec("git clean -fd config/sync");
@@ -484,6 +519,7 @@ SH;
     $this->_exec("./vendor/bin/drush deploy");
     $this->_exec("./vendor/bin/drush backend:css");
     $this->_exec("./vendor/bin/drush state:set system.maintenance_mode 0");
+    $this->hardenSiteDir();
     if ($this->isProdDir()) {
       unset($output);
 

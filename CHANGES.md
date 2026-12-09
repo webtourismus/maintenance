@@ -1,5 +1,15 @@
 # CHANGES
 
+##### 2026-12-09 1.3.26
+
+- "robo pull" makes web/sites/default writable before "git pull" and
+  "composer install", and restores Drupal's permission hardening afterwards
+  if ENV is "prod" (directory 555, settings.php 444; "files" is not touched).
+  Without this, git cannot replace default.settings.php or
+  default.services.yml in a hardened site directory.
+- settings.php migration: "skip_permissions_hardening" is only TRUE outside
+  of prod (webtourismus/drupal-starterkit 1.10.74).
+
 ##### 2026-12-03 1.3.25
 
 - NEW: Post update switches the image toolkit from GD to ImageMagick
