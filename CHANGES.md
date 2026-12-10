@@ -1,5 +1,14 @@
 # CHANGES
 
+##### 2026-12-10 1.3.29
+
+- FIX: Unused files search failed with "Illegal mix of collations" if a file
+  name contained non-ASCII characters (e.g. umlauts), so the daily cron and
+  "drush maintenance:orphan-files" aborted. Columns are compared as utf8mb4.
+- NEW: scripts/orphan-files-legacy.php, the same check as a single file for
+  old projects without this module (Drupal 9, PHP 7.4), run with
+  "drush php:script".
+
 ##### 2026-12-10 1.3.28
 
 - NEW: Cron deletes unused files once a day (hook_cron, ultimate_cron job

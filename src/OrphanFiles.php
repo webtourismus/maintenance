@@ -190,7 +190,9 @@ class OrphanFiles {
         $i = 0;
         foreach ($chunk as $strings) {
           foreach ($strings as $string) {
-            $conditions[] = "`{$column->COLUMN_NAME}` LIKE :n$i";
+            // CONVERT: ascii columns (machine names) can not be compared with a
+            // utf8mb4 string on MySQL ("Illegal mix of collations").
+            $conditions[] = "CONVERT(`{$column->COLUMN_NAME}` USING utf8mb4) LIKE :n$i";
             $args[":n$i"] = '%' . $this->database->escapeLike($string) . '%';
             $i++;
           }
