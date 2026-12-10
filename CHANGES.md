@@ -1,5 +1,15 @@
 # CHANGES
 
+##### 2026-12-10 1.3.27
+
+- NEW: "drush maintenance:orphan-files" (alias "orphan-files") lists
+  permanent files without any file usage, e.g. files of deleted media items.
+  With "--delete" it deletes them through Drupal's API (image style
+  derivatives and crops included), after a confirmation. Files are always
+  kept if their path is found anywhere in the database (also URL encoded,
+  e.g. embedded by URL in text or configuration) and the media type icons
+  (no-thumbnail.png etc.) are never deleted.
+
 ##### 2026-12-09 1.3.26
 
 - "robo pull" makes web/sites/default writable before "git pull" and
