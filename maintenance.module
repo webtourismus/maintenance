@@ -2,3 +2,25 @@
 
 declare(strict_types=1);
 
+
+/**
+ * Implements hook_cron().
+ *
+ * Deletes unused files once a day, e.g. the old file after the file of a
+ * media item was replaced. Files changed less than a day ago are kept. See
+ * \Drupal\maintenance\OrphanFiles for what is never deleted. With
+ * ultimate_cron the job "maintenance_cron" can be disabled per site.
+ */
+function maintenance_cron(): void {
+  $state = \Drupal::state();
+  $now = \Drupal::time()->getRequestTime();
+  // Some hours less than a day, so the daily run does not drift later.
+  if ($now - (int) $state->get('maintenance.orphan_files_last_run', 0) < 20 * 3600) {
+    return;
+  }
+  $state->set('maintenance.orphan_files_last_run', $now);
+  $deleted = \Drupal::service('maintenance.orphan_files')->deleteUnused(1);
+  if ($deleted) {
+    \Drupal::logger('maintenance')->notice('Cron deleted @count unused files.', ['@count' => $deleted]);
+  }
+}

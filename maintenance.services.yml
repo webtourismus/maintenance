@@ -1,0 +1,4 @@
+services:
+  maintenance.orphan_files:
+    class: Drupal\maintenance\OrphanFiles
+    arguments: ['@database', '@entity_type.manager', '@config.factory', '@logger.factory', '@datetime.time']

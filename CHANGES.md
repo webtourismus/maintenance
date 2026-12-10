@@ -1,5 +1,16 @@
 # CHANGES
 
+##### 2026-12-10 1.3.28
+
+- NEW: Cron deletes unused files once a day (hook_cron, ultimate_cron job
+  "maintenance_cron", can be disabled per site), e.g. the old file after the
+  file of a "download_" media item was replaced. Files changed less than a
+  day ago are kept, as well as files referenced by path and the media type
+  icons. Each deleted file is logged (channel "maintenance").
+- "drush maintenance:orphan-files": new option "--min-age" (days), deleted
+  files are logged, the list shows the change date. The logic moved to the
+  service "maintenance.orphan_files".
+
 ##### 2026-12-10 1.3.27
 
 - NEW: "drush maintenance:orphan-files" (alias "orphan-files") lists
