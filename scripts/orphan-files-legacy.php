@@ -4,7 +4,7 @@
  * @file
  * Lists or deletes unused files, for old projects without webtourismus/maintenance.
  *
- * Same rules as "drush maintenance:orphan-files" (maintenance >= 1.3.29), but a
+ * Same rules as "drush maintenance:orphan-files" (maintenance >= 1.3.30), but a
  * single file that runs with Drupal 9 and PHP 7.4:
  *
  *   drush php:script /path/to/orphan-files-legacy.php                  list only
@@ -14,7 +14,8 @@
  * Copy this file outside of the project (e.g. the home directory) and run it
  * there. "--delete" does not ask for confirmation: always list first.
  *
- * A permanent file is deleted only if it has no file usage record, it is not
+ * A permanent file is deleted only if it has no file usage record (records of
+ * deleted entities, e.g. nodes removed by an import, do not count), it is not
  * a media type icon (media-icons/) and its path is not found anywhere in the
  * database (also URL encoded, e.g. embedded by URL in text or config).
  * Deleting uses Drupal's API, so image style derivatives and crops are
@@ -57,6 +58,61 @@ $files = $db->query(
    WHERE u.fid IS NULL AND f.status = 1
    ORDER BY f.fid"
 )->fetchAllAssoc('fid');
+foreach ($files as $file) {
+  $file->stale_usage = [];
+}
+
+// Usage records of deleted content entities do not count. Records of other
+// (or unknown) types always count as a real usage.
+$entityTypeManager = \Drupal::entityTypeManager();
+$usage = $db->query("SELECT fid, type, id FROM {file_usage} WHERE count > 0")->fetchAll();
+$idsByType = [];
+foreach ($usage as $row) {
+  $idsByType[$row->type][$row->id] = $row->id;
+}
+$missing = [];
+foreach ($idsByType as $type => $ids) {
+  $definition = $entityTypeManager->getDefinition($type, FALSE);
+  if (!$definition || !$definition->entityClassImplements('\\Drupal\\Core\\Entity\\ContentEntityInterface') || !$definition->getBaseTable() || !$definition->getKey('id')) {
+    continue;
+  }
+  $existing = [];
+  foreach (array_chunk($ids, 500) as $chunk) {
+    $existing += array_flip($db->select($definition->getBaseTable(), 'e')
+      ->fields('e', [$definition->getKey('id')])
+      ->condition($definition->getKey('id'), $chunk, 'IN')
+      ->execute()
+      ->fetchCol());
+  }
+  foreach ($ids as $id) {
+    if (!isset($existing[$id])) {
+      $missing[$type][$id] = TRUE;
+    }
+  }
+}
+$stale = [];
+$used = [];
+foreach ($usage as $row) {
+  if (isset($missing[$row->type][$row->id])) {
+    $stale[$row->fid][] = $row->type . ' ' . $row->id;
+  }
+  else {
+    $used[$row->fid] = TRUE;
+  }
+}
+$stale = array_diff_key($stale, $used);
+foreach (array_chunk(array_keys($stale), $chunkSize) as $chunk) {
+  $staleFiles = $db->query(
+    "SELECT fid, uri, filesize, created, changed FROM {file_managed}
+     WHERE fid IN (:fids[]) AND status = 1",
+    [':fids[]' => $chunk]
+  )->fetchAllAssoc('fid');
+  foreach ($staleFiles as $fid => $file) {
+    $file->stale_usage = array_values(array_unique($stale[$fid]));
+    $files[$fid] = $file;
+  }
+}
+ksort($files);
 if (!$files) {
   echo "No unused files found.\n";
   return;
@@ -158,7 +214,7 @@ foreach ($files as $fid => $file) {
     $file->uri,
     $file->exists ? $formatSize((int) $file->filesize) : 'missing',
     date('Y-m-d', (int) $file->changed),
-    $file->reason ?? 'can be deleted'
+    ($file->reason ?? 'can be deleted') . ($file->stale_usage ? ' (usage of deleted ' . implode(', ', array_slice($file->stale_usage, 0, 3)) . (count($file->stale_usage) > 3 ? ', ...' : '') . ')' : '')
   );
 }
 printf("Unused files: %d, can be deleted: %d (%s on disk), kept: %d.\n",

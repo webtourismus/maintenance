@@ -1,5 +1,14 @@
 # CHANGES
 
+##### 2026-12-11 1.3.30
+
+- CHANGE: Unused files: file usage records of deleted entities no longer
+  count. Drupal removes the usage of a deleted node only for the files of its
+  current revision, so files replaced in older revisions (e.g. PDFs updated by
+  an import) stayed "in use" forever. The list shows them as "can be deleted
+  (usage of deleted node 123)". The database path search still applies.
+  Same change in scripts/orphan-files-legacy.php.
+
 ##### 2026-12-10 1.3.29
 
 - FIX: Unused files search failed with "Illegal mix of collations" if a file

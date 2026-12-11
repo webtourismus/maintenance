@@ -18,6 +18,10 @@ use Drupal\Core\Logger\LoggerChannelFactoryInterface;
  * because files can be embedded by path (e.g. in text fields or configuration)
  * without a usage record. Media type icons are never deleted.
  *
+ * Usage records of entities which no longer exist (e.g. nodes deleted by an
+ * import that bypassed the entity API) do not count: such files are unused
+ * too.
+ *
  * Used by "drush maintenance:orphan-files" and by maintenance_cron().
  */
 class OrphanFiles {
@@ -67,9 +71,10 @@ class OrphanFiles {
    *   Only files not changed for at least this many days can be deleted.
    *
    * @return array
-   *   Objects with fid, uri, filesize, created, changed, exists and reason,
-   *   keyed by file ID. "reason" is NULL if the file can be deleted, otherwise
-   *   why it is kept.
+   *   Objects with fid, uri, filesize, created, changed, exists, stale_usage
+   *   and reason, keyed by file ID. "stale_usage" lists the deleted entities
+   *   which still have a usage record (e.g. "node 164"), or is empty. "reason"
+   *   is NULL if the file can be deleted, otherwise why it is kept.
    */
   public function find(int $minAgeDays = 0): array {
     $files = $this->database->query(
@@ -79,6 +84,22 @@ class OrphanFiles {
        WHERE u.fid IS NULL AND f.status = 1
        ORDER BY f.fid"
     )->fetchAllAssoc('fid');
+    foreach ($files as $file) {
+      $file->stale_usage = [];
+    }
+    $staleUsage = $this->findStaleUsage();
+    foreach (array_chunk(array_keys($staleUsage), self::CHUNK_SIZE) as $chunk) {
+      $staleFiles = $this->database->query(
+        "SELECT fid, uri, filesize, created, changed FROM {file_managed}
+         WHERE fid IN (:fids[]) AND status = 1",
+        [':fids[]' => $chunk]
+      )->fetchAllAssoc('fid');
+      foreach ($staleFiles as $fid => $file) {
+        $file->stale_usage = $staleUsage[$fid];
+        $files[$fid] = $file;
+      }
+    }
+    ksort($files);
 
     // Media type icons (no-thumbnail.png etc.) have no usage, but media items
     // fall back to them. They are only copied when the media module is
@@ -151,6 +172,54 @@ class OrphanFiles {
   public function deleteUnused(int $minAgeDays): int {
     $fids = array_keys(array_filter($this->find($minAgeDays), fn($file) => $file->reason === NULL));
     return $fids ? $this->delete($fids) : 0;
+  }
+
+  /**
+   * Finds files whose usage records all belong to deleted entities.
+   *
+   * Usage records of other types than content entities (or of unknown types)
+   * always count as a real usage.
+   *
+   * @return array
+   *   Lists of "entity_type id" of the deleted entities, keyed by file ID.
+   */
+  protected function findStaleUsage(): array {
+    $usage = $this->database->query("SELECT fid, type, id FROM {file_usage} WHERE count > 0")->fetchAll();
+    $idsByType = [];
+    foreach ($usage as $row) {
+      $idsByType[$row->type][$row->id] = $row->id;
+    }
+    $missing = [];
+    foreach ($idsByType as $type => $ids) {
+      $definition = $this->entityTypeManager->getDefinition($type, FALSE);
+      if (!$definition || !$definition->entityClassImplements('\Drupal\Core\Entity\ContentEntityInterface') || !$definition->getBaseTable() || !$definition->getKey('id')) {
+        continue;
+      }
+      $existing = [];
+      foreach (array_chunk($ids, 500) as $chunk) {
+        $existing += array_flip($this->database->select($definition->getBaseTable(), 'e')
+          ->fields('e', [$definition->getKey('id')])
+          ->condition($definition->getKey('id'), $chunk, 'IN')
+          ->execute()
+          ->fetchCol());
+      }
+      foreach ($ids as $id) {
+        if (!isset($existing[$id])) {
+          $missing[$type][$id] = TRUE;
+        }
+      }
+    }
+    $stale = [];
+    $used = [];
+    foreach ($usage as $row) {
+      if (isset($missing[$row->type][$row->id])) {
+        $stale[$row->fid][] = "{$row->type} {$row->id}";
+      }
+      else {
+        $used[$row->fid] = TRUE;
+      }
+    }
+    return array_map('array_unique', array_diff_key($stale, $used));
   }
 
   /**
