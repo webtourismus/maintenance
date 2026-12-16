@@ -224,3 +224,70 @@ function maintenance_post_update_complete_module_installs(): string {
     $types ? implode(', ', $types) : 'none',
     $config ? implode('; ', $config) : 'none');
 }
+
+/**
+ * Pagebuilder lists: filter by the language of the page.
+ *
+ * The node lists of the "pagebuilder" view filtered on "Default translation =
+ * Yes" and rendered in the interface language. So the status filter only
+ * checked the original: an unpublished translation was still listed, and a
+ * node without translation was listed with its original text.
+ *
+ * Replaces that filter with "Translation language = Content language selected
+ * for page" and renders each row in its own translation. Exposed or changed
+ * filters stay as they are. Run "drush cex" afterwards.
+ */
+function maintenance_post_update_pagebuilder_language_filter(): string {
+  $view = \Drupal\views\Entity\View::load('pagebuilder');
+  if (!$view || $view->get('base_table') !== 'node_field_data') {
+    return 'No pagebuilder view for nodes, nothing to do.';
+  }
+  $changed = [];
+  foreach (array_keys($view->get('display')) as $displayId) {
+    $display = &$view->getDisplay($displayId);
+    $options = &$display['display_options'];
+    $filter = $options['filters']['default_langcode'] ?? NULL;
+    if (!$filter
+      || ($filter['table'] ?? '') !== 'node_field_data'
+      || ($filter['relationship'] ?? 'none') !== 'none'
+      || !empty($filter['exposed'])
+      || (string) ($filter['value'] ?? '') !== '1'
+      || ($filter['operator'] ?? '=') !== '='
+      || isset($options['filters']['langcode'])) {
+      continue;
+    }
+    $langcode = [
+      'id' => 'langcode',
+      'table' => 'node_field_data',
+      'field' => 'langcode',
+      'entity_type' => 'node',
+      'entity_field' => 'langcode',
+      'plugin_id' => 'language',
+      'operator' => 'in',
+      'value' => ['***LANGUAGE_language_content***' => '***LANGUAGE_language_content***'],
+      'exposed' => FALSE,
+    ] + $filter;
+    $langcode['expose'] = ($filter['expose'] ?? []) + ['reduce' => FALSE];
+    // Keep the position of the replaced filter.
+    $filters = [];
+    foreach ($options['filters'] as $key => $value) {
+      if ($key === 'default_langcode') {
+        $filters['langcode'] = $langcode;
+      }
+      else {
+        $filters[$key] = $value;
+      }
+    }
+    $options['filters'] = $filters;
+    if (($options['rendering_language'] ?? '') === '***LANGUAGE_language_interface***') {
+      $options['rendering_language'] = '***LANGUAGE_entity_translation***';
+    }
+    $changed[] = $displayId;
+    unset($display, $options);
+  }
+  if (!$changed) {
+    return 'Pagebuilder view already filters by page language.';
+  }
+  $view->save();
+  return 'Pagebuilder view filters by page language: ' . implode(', ', $changed) . '.';
+}

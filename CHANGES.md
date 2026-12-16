@@ -1,5 +1,15 @@
 # CHANGES
 
+##### 2026-12-16 1.3.32
+
+- FIX: Pagebuilder lists (view "pagebuilder") filtered on "Default translation
+  = Yes" and rendered rows in the interface language. The status filter only
+  checked the original, so unpublished translations were listed, and nodes
+  without translation were listed with their original text. A post update
+  replaces the filter with "Translation language = Content language selected
+  for page" and renders each row in its own translation. Exposed or changed
+  filters are left alone. Run "drush cex" afterwards.
+
 ##### 2026-12-16 1.3.31
 
 - FIX: Modules that Drupal installed during "drush updb" or a config import
