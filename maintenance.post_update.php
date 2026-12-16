@@ -202,3 +202,25 @@ function maintenance_post_update_imagemagick_toolkit(): string {
 
   return 'Image toolkit switched to ImageMagick (quality 85), ' . count($styles) . ' image styles flushed.';
 }
+
+/**
+ * Completes module installations that Drupal left unfinished.
+ *
+ * After "robo update" to Drupal 11.5 some sites had modules that were enabled
+ * by an update hook or a config import, but not fully installed: the status
+ * report said "The entity type Key / Key Configuration Override / Cookie
+ * consent service needs to be installed", and file_mdm.settings or the
+ * image_formats of imagemagick.settings were missing, so no image derivatives
+ * could be created (HTTP 500 for all image styles).
+ *
+ * Installs all missing config entity types and completes the default
+ * configuration of the modules known to be affected. Export the configuration
+ * afterwards ("drush cex"), otherwise the next import removes it again.
+ */
+function maintenance_post_update_complete_module_installs(): string {
+  $types = \Drupal\maintenance\InstallRepair::installMissingConfigEntityTypes();
+  $config = \Drupal\maintenance\InstallRepair::completeSimpleConfig(['file_mdm', 'imagemagick', 'key', 'cookie_consent', 'tmgmt_deepl']);
+  return sprintf('Entity types installed: %s. Configuration completed: %s.',
+    $types ? implode(', ', $types) : 'none',
+    $config ? implode('; ', $config) : 'none');
+}

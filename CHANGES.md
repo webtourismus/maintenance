@@ -1,5 +1,22 @@
 # CHANGES
 
+##### 2026-12-16 1.3.31
+
+- FIX: Modules that Drupal installed during "drush updb" or a config import
+  were sometimes not fully installed (seen with Drupal 11.5): the status report
+  said "The entity type Key / Key Configuration Override / Cookie consent
+  service needs to be installed", or file_mdm.settings and the image formats
+  of imagemagick.settings were missing, so all image styles returned HTTP 500.
+  - Post update: installs all missing config entity types and completes the
+    default configuration of file_mdm, imagemagick, key, cookie_consent and
+    tmgmt_deepl. Run "drush cex" afterwards, otherwise the next import removes
+    the configuration again.
+  - hook_modules_installed(): does the same for every module installed from
+    now on. During a config import only entity types are installed, the sync
+    directory decides about configuration.
+  - Missing content entity types are only logged (they need a database
+    update), existing configuration values are never changed.
+
 ##### 2026-12-11 1.3.30
 
 - CHANGE: Unused files: file usage records of deleted entities no longer

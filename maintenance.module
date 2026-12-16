@@ -24,3 +24,17 @@ function maintenance_cron(): void {
     \Drupal::logger('maintenance')->notice('Cron deleted @count unused files.', ['@count' => $deleted]);
   }
 }
+
+/**
+ * Implements hook_modules_installed().
+ *
+ * Completes the installation if Drupal left it unfinished, see
+ * \Drupal\maintenance\InstallRepair. During a config import the sync
+ * directory decides about configuration, only entity types are installed.
+ */
+function maintenance_modules_installed(array $modules, bool $is_syncing): void {
+  \Drupal\maintenance\InstallRepair::installMissingConfigEntityTypes($modules);
+  if (!$is_syncing) {
+    \Drupal\maintenance\InstallRepair::completeSimpleConfig($modules);
+  }
+}
