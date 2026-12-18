@@ -1,5 +1,27 @@
 # CHANGES
 
+##### 2026-12-18 1.3.33
+
+- RoboFile "update": updates packages with "composer update" instead of
+  deleting composer.lock first. If composer fails, composer.json,
+  composer.lock, composer.phar, patches and scaffold files are restored from
+  git and the previous packages are reinstalled.
+- RoboFile "update": also syncs "config.allow-plugins" and composer.phar from
+  the starterkit. Uses yes/no confirmations, tolerates missing sections in
+  COMPOSER.REMOVE.json and writes composer.json with unescaped Unicode and a
+  final newline.
+- RoboFile "pull": if the deployment fails after "git pull", the site
+  directory is hardened again and a clear message says that the site is still
+  in maintenance mode. If "git pull" itself fails, maintenance mode is ended.
+  The website check after pulling on prod follows redirects and has timeouts.
+- RoboFile "golive": all steps on prod can run again after a failure (clone
+  only without .git, github.com host key only once), PATH gets the absolute
+  vendor/bin directory instead of "./vendor/bin", and the crontab line for
+  Drupal's cron is printed unless it already exists.
+- RoboFile: one helper for ssh commands to prod. "robo list" and "robo help"
+  also work outside the dev and prod servers. Small fixes in messages,
+  patterns and typos.
+
 ##### 2026-12-16 1.3.32
 
 - FIX: Pagebuilder lists (view "pagebuilder") filtered on "Default translation

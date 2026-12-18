@@ -5,10 +5,18 @@ declare(strict_types=1);
 use Robo\Tasks;
 use Robo\Symfony\ConsoleIO;
 use Robo\Exception\AbortTasksException;
+use Robo\Exception\TaskExitException;
 use Composer\InstalledVersions;
 use Composer\Semver\VersionParser;
 use Composer\Semver\Comparator;
 
+/**
+ * Robo commands for projects based on webtourismus/drupal-starterkit.
+ *
+ * Every command checks its environment itself (ensureDevDir(),
+ * ensureProdDir() or ensureProjectDir()), so "robo list" and "robo help" also
+ * work outside of the dev and prod servers, e.g. in DDEV.
+ */
 class RoboFile extends Tasks
 {
 
@@ -41,15 +49,17 @@ class RoboFile extends Tasks
   /**
    * The relative/symlinked directory pattern for all projects on the prod environment.
    */
-  public const PROD_ENV_DIR_PATTERN_REL = '|^/user/home/([a-z0-9\-_]+)/?$|';
+  public const PROD_ENV_DIR_PATTERN_REL = '|^/usr/home/([a-z0-9\-_]+)/public_html/?$|';
+
   /**
    * The absolute directory path pattern for all projects on the prod environment.
    */
   public const PROD_ENV_DIR_PATTERN_ABS = '|^/usr/www/users/([a-z0-9\-_]+)/?$|';
 
-  public function __construct() {
-    $this->ensureProjectDir();
-  }
+  /**
+   * SSH port of the prod servers, same as in the drush alias "@prod".
+   */
+  public const PROD_SSH_PORT = 222;
 
   /**
    * Returns true if the script is run inside a project root dir on the dev server.
@@ -98,7 +108,7 @@ class RoboFile extends Tasks
    */
   protected function ensureProdDir() {
     if (!$this->isProdDir()) {
-      throw new AbortTasksException('This script must be executed in the root directory of a Drupal project on the dev server.');
+      throw new AbortTasksException('This script must be executed in the root directory of a Drupal project on the prod server.');
     }
   }
 
@@ -258,6 +268,25 @@ class RoboFile extends Tasks
   }
 
   /**
+   * Builds an ssh command line that runs a shell command on the prod account.
+   *
+   * The command is escaped once for the local shell; on the server it runs
+   * in the project root (~/public_html), like "drush @prod site:ssh". Use it
+   * instead of "drush @prod site:ssh" for commands with quotes or variables.
+   */
+  protected function prodSshCommand(string $sshHost, string $sshUser, string $remoteCommand, bool $inProjectRoot = TRUE): string {
+    if ($inProjectRoot) {
+      $remoteCommand = 'cd ~/public_html && ' . $remoteCommand;
+    }
+    return sprintf(
+      'ssh -p %d -o BatchMode=yes %s %s',
+      self::PROD_SSH_PORT,
+      escapeshellarg("{$sshUser}@{$sshHost}"),
+      escapeshellarg($remoteCommand),
+    );
+  }
+
+  /**
    * Returns true if the current project has a prod environment configuration.
    */
   protected function hasProdEnv() {
@@ -291,11 +320,7 @@ class RoboFile extends Tasks
    * Without the binaries, prod could not create any image derivative.
    */
   protected function ensureProdImagemagick(string $sshHost, string $sshUser): void {
-    $command = sprintf(
-      'ssh -p 222 -o BatchMode=yes %s %s 2>&1',
-      escapeshellarg("{$sshUser}@{$sshHost}"),
-      escapeshellarg('test -x /usr/bin/convert && /usr/bin/convert -list format | grep -q "WEBP.*rw" && echo imagemagick-ok'),
-    );
+    $command = $this->prodSshCommand($sshHost, $sshUser, 'test -x /usr/bin/convert && /usr/bin/convert -list format | grep -q "WEBP.*rw" && echo imagemagick-ok', FALSE) . ' 2>&1';
     exec($command, $output);
     if (!in_array('imagemagick-ok', $output, TRUE)) {
       throw new AbortTasksException("ImageMagick with WebP support is missing on {$sshUser}@{$sshHost} (/usr/bin/convert). Enable the ImageMagick tools for this account first. " . implode(' ', array_slice($output, -2)));
@@ -335,11 +360,7 @@ code=$(curl -s -K "$cfg" -o /dev/null -w '%{http_code}' https://api.github.com/r
 rm -f "$cfg"
 echo "$state $code"
 SH;
-    $command = sprintf(
-      'ssh -p 222 -o BatchMode=yes %s %s',
-      escapeshellarg("{$sshUser}@{$sshHost}"),
-      escapeshellarg('FORCE=' . ($force ? '1' : '0') . ' sh -c ' . escapeshellarg($remote)),
-    );
+    $command = $this->prodSshCommand($sshHost, $sshUser, 'FORCE=' . ($force ? '1' : '0') . ' sh -c ' . escapeshellarg($remote), FALSE);
     $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
     if (!is_resource($process)) {
       throw new AbortTasksException("Could not connect to {$sshUser}@{$sshHost}.");
@@ -432,7 +453,7 @@ SH;
   }
 
   /**
-   * Initializes and connects a local Drupal installtion with a Github repo
+   * Initializes and connects a local Drupal installation with a Github repo
    */
   public function kickoffInitGit(ConsoleIO $io) {
     $this->ensureDevDir();
@@ -462,7 +483,7 @@ SH;
   /**
    * Like "drush config:export && git push"
    */
-  function push(ConsoleIO $io, $message="") {
+  public function push(ConsoleIO $io, $message="") {
     $this->ensureProjectDir();
     exec("git fetch && git status", $output);
     foreach($output as $line) {
@@ -470,7 +491,7 @@ SH;
         throw new AbortTasksException('Environment is behind origin repository.');
       }
     }
-    if (empty($message) && $_ENV['ENV']) {
+    if (empty($message) && !empty($_ENV['ENV'])) {
       $date = date('Y-m-d H:i:s');
       $message = "Sync from {$_ENV['ENV']} on {$date}";
     }
@@ -489,7 +510,7 @@ SH;
   /**
    * Like "git pull && composer install && drush config:import"
    */
-  function pull(ConsoleIO $io) {
+  public function pull(ConsoleIO $io) {
     $this->ensureProjectDir();
     exec("git fetch && git status", $output);
     foreach($output as $line) {
@@ -511,13 +532,33 @@ SH;
     $this->settingsMigrate($io);
     $this->unlockSiteDir();
     $this->_exec("./vendor/bin/drush state:set system.maintenance_mode 1");
-    $this->_exec("git pull origin master");
-    $this->_exec("git clean -fd config/sync");
-    $optimizeAutoloader = "";
-    // always use the project's own local composer to prevent version incompatibilities
-    $this->_exec("./composer.phar install --no-dev --prefer-dist -o");
-    $this->_exec("./vendor/bin/drush deploy");
-    $this->_exec("./vendor/bin/drush backend:css");
+    $codeChanged = FALSE;
+    try {
+      $this->_exec("git pull origin master");
+      $codeChanged = TRUE;
+      $this->_exec("git clean -fd config/sync");
+      // always use the project's own local composer to prevent version incompatibilities
+      $this->_exec("./composer.phar install --no-dev --prefer-dist -o");
+      $this->_exec("./vendor/bin/drush deploy");
+      $this->_exec("./vendor/bin/drush backend:css");
+    }
+    catch (TaskExitException $e) {
+      // Clean up as far as possible, then report the original error.
+      $this->stopOnFail(FALSE);
+      $this->hardenSiteDir();
+      if (!$codeChanged) {
+        // Nothing changed yet, so the site can go back online.
+        $this->taskExec('./vendor/bin/drush state:set system.maintenance_mode 0')->run();
+        $io->error('"git pull" failed, nothing was changed. The site is online again.');
+      }
+      else {
+        $io->error([
+          'The deployment failed after "git pull". The site is still in MAINTENANCE MODE.',
+          'Fix the problem and run "robo pull" again, or end the maintenance mode with "drush state:set system.maintenance_mode 0".',
+        ]);
+      }
+      throw $e;
+    }
     $this->_exec("./vendor/bin/drush state:set system.maintenance_mode 0");
     $this->hardenSiteDir();
     if ($this->isProdDir()) {
@@ -531,12 +572,23 @@ SH;
           break;
         }
       }
+      if (empty($_ENV['PROD_URI'])) {
+        throw new AbortTasksException('PROD_URI is missing in .env, so the website could not be checked after pulling.');
+      }
       $curlHandle = curl_init();
-      curl_setopt($curlHandle, CURLOPT_URL, $_ENV['PROD_URI']);
-      curl_setopt($curlHandle, CURLOPT_RETURNTRANSFER, TRUE);
-      $html = curl_exec($curlHandle);
-      if (curl_getinfo($curlHandle, CURLINFO_HTTP_CODE) !== 200) {
-        throw new AbortTasksException("Production website not available after pulling! Check {$_ENV['PROD_URI']} in your browser!");
+      curl_setopt_array($curlHandle, [
+        CURLOPT_URL => $_ENV['PROD_URI'],
+        CURLOPT_RETURNTRANSFER => TRUE,
+        CURLOPT_FOLLOWLOCATION => TRUE,
+        CURLOPT_MAXREDIRS => 5,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 30,
+      ]);
+      curl_exec($curlHandle);
+      $httpCode = curl_getinfo($curlHandle, CURLINFO_HTTP_CODE);
+      if ($httpCode !== 200) {
+        $reason = $httpCode === 0 ? curl_error($curlHandle) : "HTTP {$httpCode}";
+        throw new AbortTasksException("Production website not available after pulling ({$reason})! Check {$_ENV['PROD_URI']} in your browser!");
       }
     }
     $io->say("Pulled everything from origin repository.");
@@ -609,18 +661,20 @@ SH;
     $date = date('Y-m-d H:i:s');
     $message = "===== GO LIVE on {$date} =====";
     $this->push($io, $message);
-    $this->_exec('./vendor/bin/drush @prod site:ssh "rm index.html || true"');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "ssh-keyscan github.com >> ~/.ssh/known_hosts"');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "grep -q ":./vendor/bin" ~/.bashrc || echo -e \"\nexport PATH=\$PATH:./vendor/bin\n\" >> ~/.bashrc"');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "git clone git@github.com:webtourismus/' . $_ENV['PROJECT_NAME'] .'.git ."');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "git branch --set-upstream-to=origin/master"');
+    // Each step can run again, so "robo golive" can be repeated after a failure.
+    $repo = 'git@github.com:webtourismus/' . $_ENV['PROJECT_NAME'] . '.git';
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, 'rm -f index.html'));
+    // Trust github.com once, without adding its key again on every run.
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && (ssh-keygen -F github.com >/dev/null 2>&1 || ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts)', FALSE));
+    // Absolute path, a relative "./vendor/bin" in PATH would run binaries of whatever directory is current.
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, 'grep -q "public_html/vendor/bin" ~/.bashrc || printf \'\nexport PATH="$PATH:$HOME/public_html/vendor/bin"\n\' >> ~/.bashrc', FALSE));
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, 'test -d .git || git clone ' . escapeshellarg($repo) . ' .'));
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, 'git branch --set-upstream-to=origin/master'));
     $this->ensureProdComposerAuth($io, $sshHost, $sshUser);
     $this->ensureProdImagemagick($sshHost, $sshUser);
-    $this->_exec('./vendor/bin/drush @prod site:ssh "./composer.phar install --no-dev --prefer-dist"');
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, './composer.phar install --no-dev --prefer-dist -o'));
     $this->_exec('./vendor/bin/drush core:rsync ./ @prod:. --exclude-paths=.git:.vscode:.idea:vendor:web/core:web/modules/contrib:web/themes/contrib:web/libraries');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "chmod o+rx ."');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "cp .env.prod .env"');
-    $this->_exec('./vendor/bin/drush @prod site:ssh "rm .env.prod"');
+    $this->_exec($this->prodSshCommand($sshHost, $sshUser, 'chmod o+rx . && cp .env.prod .env && rm .env.prod'));
     $this->_exec('rm .env.prod');
     // The ".env" file got changed during this golive function, but those changes are not yet propagated to the local env -->
     // manually refresh the PROD_URI because the subsequent "drush @prod ..." commands need it
@@ -635,14 +689,41 @@ SH;
     $io->listing([
       'Set Apache docroot to "/web" on prod server.',
       'Install Let\'s encrypt SSL certificate on prod server.',
-      'Add Drupal\'s cronjob on prod server.',
+      'Add Drupal\'s cronjob on prod server (see below).',
     ]);
+    $this->sayProdCron($io, $sshHost, $sshUser, $domain);
     $io->say('Optional checks:');
     $io->listing([
       'Webcam / FTP account needed?',
       'Deactivate old Drupal project on dev server?',
       'Redirect Addon Domains?',
     ]);
+  }
+
+  /**
+   * Prints the crontab line for Drupal's cron on prod and checks if it exists.
+   *
+   * Only reads the crontab, it never changes it. The cron key is the same as
+   * on dev, because "robo golive" copies the database with "sql:sync".
+   */
+  protected function sayProdCron(ConsoleIO $io, string $sshHost, string $sshUser, string $domain): void {
+    unset($output);
+    exec('./vendor/bin/drush state:get system.cron_key 2>/dev/null', $output);
+    $cronKey = trim(implode('', $output));
+    if ($cronKey === '') {
+      $io->warning('Could not read the cron key ("drush state:get system.cron_key").');
+      return;
+    }
+    $lockFile = "/usr/home/{$sshUser}/.tmp/" . substr(md5($domain), 0, 12) . '.lck';
+    $line = "@hourly '/usr/bin/flock' -n -E 0 '{$lockFile}' '/bin/bash' -c '/usr/bin/wget -O - -q -t 1 https://{$domain}/cron/{$cronKey}'";
+    unset($output);
+    exec($this->prodSshCommand($sshHost, $sshUser, 'crontab -l 2>/dev/null', FALSE), $output);
+    if (str_contains(implode("\n", $output), "https://{$domain}/cron/{$cronKey}")) {
+      $io->say('Drupal\'s cronjob is already in the crontab of the prod account.');
+      return;
+    }
+    $io->say('Add this line to the crontab of the prod account (create ~/.tmp first if it is missing):');
+    $io->block($line, NULL, 'fg=yellow');
   }
 
   /**
@@ -657,15 +738,14 @@ SH;
       hash_file('xxh3', './RoboFile.php')
     ) {
       $io->say('RoboFile in current project differs from factory project, temporarily copying new version...');
-      // The RoboFile can't "composer update webtourismus/maintenace" itself while it is running.
+      // The RoboFile can't "composer update webtourismus/maintenance" itself while it is running.
       $this->_exec('cp ../factory/web/modules/contrib/maintenance/src/Robo/RoboFile.php ./');
       throw new AbortTasksException('Sync failed due outdated RoboFile. RoboFile is now updated. Re-run "robo update" now.');
     }
 
     if ($this->hasProdEnv()) {
       $this->ensureProdImagemagick($_ENV['PROD_SSH_HOST'], $_ENV['PROD_SSH_USER']);
-      $doBackSync = $io->ask('Prod environment detected. Do you want do push & pull from prod first? (y/n)', 'y');
-      if (strtolower($doBackSync) == 'y') {
+      if ($io->confirm('Prod environment detected. Do you want to push & pull from prod first?', TRUE)) {
         $this->_exec('./vendor/bin/drush @prod site:ssh ./vendor/bin/robo push');
         $this->_exec('./vendor/bin/robo pull');
       }
@@ -684,6 +764,15 @@ SH;
       $project->require->{$key} = $item;
     }
 
+    /* sync allowed composer plugins, otherwise a new plugin stops the non-interactive install */
+    if (isset($starterkit->config->{'allow-plugins'})) {
+      $project->config ??= new stdClass();
+      $project->config->{'allow-plugins'} ??= new stdClass();
+      foreach ($starterkit->config->{'allow-plugins'} as $key => $item) {
+        $project->config->{'allow-plugins'}->{$key} = $item;
+      }
+    }
+
     /* sync composer scripts, e.g. the htaccess patch command */
     $project->scripts ??= new stdClass();
     foreach ($starterkit->scripts as $key => $item) {
@@ -692,7 +781,9 @@ SH;
 
     /* sync mandatory patches */
     $this->_exec("cp ../_dev/drupal-starterkit/private/patches/* ./private/patches/");
-    foreach ($starterkit->extra->patches as $package => $patch) {
+    $project->extra ??= new stdClass();
+    $project->extra->patches ??= new stdClass();
+    foreach ($starterkit->extra->patches ?? [] as $package => $patch) {
       if (!property_exists($project->extra->patches, $package)) {
         $project->extra->patches->{$package} = new stdClass();
       }
@@ -709,24 +800,29 @@ SH;
     $this->_exec("cp ../_dev/drupal-starterkit/private/scaffold/* ./private/scaffold/");
     $this->settingsMigrate($io);
 
+    /* sync the project's composer, which "robo pull" uses on dev and prod */
+    if (is_file('../_dev/drupal-starterkit/composer.phar')) {
+      $this->_exec("cp ../_dev/drupal-starterkit/composer.phar ./composer.phar");
+    }
+
     $composerRemove = json_decode(file_get_contents('./private/patches/COMPOSER.REMOVE.json'));
 
     /* remove deprecated repos */
-    foreach ($composerRemove?->remove?->repositories as $repo) {
+    foreach ($composerRemove?->remove?->repositories ?? [] as $repo) {
       if (property_exists($project->repositories, $repo)) {
         unset($project->repositories->{$repo});
       }
     }
 
     /* remove deprecated packages */
-    foreach ($composerRemove?->remove?->require as $package) {
+    foreach ($composerRemove?->remove?->require ?? [] as $package) {
       if (property_exists($project->require, $package)) {
         unset($project->require->{$package});
       }
     }
 
     /* remove deprecated patches */
-    foreach ($composerRemove?->remove?->extra?->patches as $package => $patch) {
+    foreach ($composerRemove?->remove?->extra?->patches ?? [] as $package => $patch) {
       foreach ($patch as $key => $description) {
         if (
           property_exists($project->extra->patches, $package) &&
@@ -740,21 +836,30 @@ SH;
       }
     }
 
-    $jsonIndentedBy4 = json_encode($project, JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
+    $jsonIndentedBy4 = json_encode($project, JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE|JSON_PRETTY_PRINT);
     $jsonIndentedBy2 = preg_replace('/^(  +?)\\1(?=[^ ])/m', '$1', $jsonIndentedBy4);
-    file_put_contents('./composer.json', $jsonIndentedBy2);
+    file_put_contents('./composer.json', $jsonIndentedBy2 . "\n");
 
-    // force installing the new versions from the json file
-    $this->_exec("rm ./composer.lock");
-    // always use the project's own local composer to prevent version incompatibilities
-    $this->_exec("./composer.phar install --no-dev --prefer-dist -o");
+    // Update all packages to the newest versions allowed by composer.json.
+    // Unlike "rm composer.lock && composer install", a failed dependency
+    // resolution leaves composer.lock alone. Always use the project's own
+    // local composer to prevent version incompatibilities.
+    try {
+      $this->_exec("./composer.phar update --no-dev --prefer-dist -o --no-interaction");
+    }
+    catch (TaskExitException $e) {
+      $this->stopOnFail(FALSE);
+      $io->error('"composer update" failed. Restoring composer.json, composer.lock and composer.phar from git and reinstalling the previous packages.');
+      $this->taskExec('git checkout -- composer.json composer.lock composer.phar private/patches private/scaffold')->run();
+      $this->taskExec('./composer.phar install --no-dev --prefer-dist -o --no-interaction')->run();
+      throw $e;
+    }
     $this->_exec("./vendor/bin/drush updatedb");
     $this->_exec("./vendor/bin/drush cache:rebuild");
-    $this->_exec('./vendor/bin/robo push "Re-sync with webtourimus/drupal-starterkit and update packages"');
+    $this->_exec('./vendor/bin/robo push "Re-sync with webtourismus/drupal-starterkit and update packages"');
 
     if ($this->hasProdEnv()) {
-      $doForwardSync = $io->ask('Do you want do pull the updates into the prod environment? (y/n)', 'y');
-      if (strtolower($doForwardSync) == 'y') {
+      if ($io->confirm('Do you want to pull the updates into the prod environment?', TRUE)) {
         $this->ensureProdComposerAuth($io, $_ENV['PROD_SSH_HOST'], $_ENV['PROD_SSH_USER']);
         $this->_exec('./vendor/bin/drush @prod site:ssh ./vendor/bin/robo pull');
         // The pull above still ran prod's previous RoboFile, which might not
