@@ -1,5 +1,23 @@
 # CHANGES
 
+##### 2026-12-18 1.3.34
+
+- Forms are validated on the server only, as Drupal 12 does by default
+  (setting "enable_html5_validation" is removed in Drupal 13). Errors are
+  shown at the fields.
+  - "robo settings:migrate" (also run by "robo update" on dev and prod) adds
+    $settings['enable_html5_validation'] = FALSE to settings.php, or changes
+    an explicit TRUE.
+  - "robo update" installs the core module inline_form_errors and adds
+    styles for ".form-item--error" and ".form-item--error-message" to the
+    frontend theme's base.default.css, unless it has them already.
+- FIX: The starterkit's layout template rendered all regions twice, once to
+  bubble cache metadata and once for the output. A webform in a layout was
+  built and validated twice (duplicate error summary), every layout cost
+  twice the rendering time. "robo update" replaces the line if the template
+  still contains it unchanged, otherwise it prints a warning. Cache metadata
+  and attachments are unchanged.
+
 ##### 2026-12-18 1.3.33
 
 - RoboFile "update": updates packages with "composer update" instead of

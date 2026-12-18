@@ -169,6 +169,20 @@ class RoboFile extends Tasks
         1,
       );
     }
+    // Server-side form validation only (default in Drupal 12, the setting is
+    // removed in Drupal 13). Inserted before the local overrides, so
+    // settings.local.php can still change it.
+    if ($migrated !== NULL) {
+      $migrated = preg_replace('/^\$settings\[\'enable_html5_validation\'\] = TRUE;$/m', "\$settings['enable_html5_validation'] = FALSE;", $migrated);
+    }
+    if ($migrated !== NULL && preg_match('/^\$settings\[\'enable_html5_validation\'\]/m', $migrated) !== 1) {
+      $migrated = preg_replace(
+        '/^(\/\*\*\n \* include local overrides)/m',
+        "/**\n * Disable the browser's HTML5 form validation (default in Drupal 12).\n *\n * Forms are validated on the server only, errors are shown inline at the\n * fields (module inline_form_errors). Browser validation bubbles are not\n * accessible and look different in every browser.\n * @see https://www.drupal.org/node/3537128\n */\n\$settings['enable_html5_validation'] = FALSE;\n\n\$1",
+        $migrated,
+        1,
+      );
+    }
     if ($migrated === NULL || $migrated === $settings) {
       return;
     }
@@ -178,6 +192,67 @@ class RoboFile extends Tasks
     file_put_contents($file, $migrated);
     chmod($file, $permissions);
     $io->say('Migrated outdated code in settings.php.');
+  }
+
+  /**
+   * Updates project files that came from the starterkit once and are not
+   * updated by composer (custom module "backend", frontend theme).
+   *
+   * Only changes exactly known code, so customized files are left alone and
+   * running it again does nothing.
+   */
+  protected function migrateProjectFiles(ConsoleIO $io): void {
+    // The layout template rendered all regions twice: once to bubble the
+    // cache metadata, then for the output. A webform in a layout was built
+    // and validated twice, every layout cost twice the rendering time.
+    $file = './web/modules/custom/backend/templates/layout/default.html.twig';
+    if (is_file($file)) {
+      $old = "{% set dummy_ensure_cache_processing = content|render %}\n";
+      $new = "{# Bubbles the cache metadata and attachments of the layout itself. The regions\n   are left out, they are rendered below and would otherwise be built twice\n   (e.g. a webform in a layout would be built and validated twice). #}\n{% set dummy_ensure_cache_processing = content|without(content|children|keys)|render %}\n";
+      $twig = file_get_contents($file);
+      if (str_contains($twig, $old)) {
+        file_put_contents($file, str_replace($old, $new, $twig));
+        $io->say('Layout template no longer renders its regions twice.');
+      }
+      elseif (!str_contains($twig, 'content|without(content|children|keys)|render')) {
+        $io->warning("{$file} is customized, check it for \"content|render\" by hand.");
+      }
+    }
+
+    // Inline form errors (module inline_form_errors), needed since forms are
+    // validated on the server only (enable_html5_validation = FALSE).
+    $file = './web/themes/custom/frontend/tailwind/base.default.css';
+    if (is_file($file)) {
+      $css = file_get_contents($file);
+      if (!str_contains($css, 'form-item--error')) {
+        $css = rtrim($css) . "\n\n" . <<<'CSS'
+@layer base {
+  /* Server-side validation errors, shown inline by the inline_form_errors module.
+     Same colors as error messages, so they are readable on every color scheme. */
+  :where(.form-item--error) {
+    select,
+    textarea,
+    input:where(:not([type=radio], [type=checkbox])),
+    .chosen-container-multi .chosen-choices,
+    .chosen-container-single .chosen-single {
+      --input-border-width: 2px;
+      --input-border-color: #d93025;
+    }
+  }
+
+  :where(.form-item--error-message) {
+    @apply inline-block mt-[4px] rounded px-2 py-1 text-[12px] font-weight-thick bg-[#f39b9d] text-[#583333];
+  }
+}
+
+CSS;
+        file_put_contents($file, $css);
+        $io->say('Added styles for inline form errors to base.default.css.');
+      }
+    }
+    else {
+      $io->warning('web/themes/custom/frontend/tailwind/base.default.css not found, add styles for ".form-item--error" and ".form-item--error-message" to the theme by hand.');
+    }
   }
 
   /**
@@ -799,6 +874,7 @@ SH;
     /* sync scaffold files */
     $this->_exec("cp ../_dev/drupal-starterkit/private/scaffold/* ./private/scaffold/");
     $this->settingsMigrate($io);
+    $this->migrateProjectFiles($io);
 
     /* sync the project's composer, which "robo pull" uses on dev and prod */
     if (is_file('../_dev/drupal-starterkit/composer.phar')) {
@@ -855,6 +931,10 @@ SH;
       throw $e;
     }
     $this->_exec("./vendor/bin/drush updatedb");
+    // Forms are validated on the server only (enable_html5_validation = FALSE),
+    // errors are shown at the fields. Exported by "robo push" below, prod gets
+    // it with the config import of "robo pull".
+    $this->_exec("./vendor/bin/drush pm:install inline_form_errors -y");
     $this->_exec("./vendor/bin/drush cache:rebuild");
     $this->_exec('./vendor/bin/robo push "Re-sync with webtourismus/drupal-starterkit and update packages"');
 
